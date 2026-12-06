@@ -11,8 +11,11 @@ const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catc
 
 describe("relay stop never hangs (owner's DS118: `relay stop` took over a minute, 2026-11-08)", () => {
   it("kills a daemon that ignores SIGTERM within the grace window", async () => {
-    const child = spawn(process.execPath, ["-e", "process.on('SIGTERM',()=>{}); setInterval(()=>{},1000)"], { stdio: "ignore" });
-    await new Promise((r) => setTimeout(r, 200)); // let it install the handler
+    // It says when its SIGTERM handler is in. A fixed 200 ms was too short on a loaded CI box: SIGTERM then
+    // killed it before the handler existed and stopPid rightly said "stopped" (2026-11-12).
+    const child = spawn(process.execPath, ["-e", "process.on('SIGTERM',()=>{}); console.log('ready'); setInterval(()=>{},1000)"], { stdio: ["ignore", "pipe", "ignore"] });
+    await new Promise((r) => child.stdout!.once("data", r));
+    const gone = new Promise((r) => child.once("exit", r));
     const dir = mkdtempSync(path.join(tmpdir(), "relay-stop-"));
     const pidFile = path.join(dir, "relay.pid");
     writeFileSync(pidFile, String(child.pid));
@@ -20,7 +23,9 @@ describe("relay stop never hangs (owner's DS118: `relay stop` took over a minute
     const how = await stopPid(child.pid!, { graceMs: 600, pollMs: 50, files: [pidFile] });
     expect(how).toBe("killed");
     expect(Date.now() - t).toBeLessThan(2000);
-    await new Promise((r) => setTimeout(r, 100));
+    // Wait for the exit to be REAPED: until node reaps it, our killed child is a zombie that kill -0 still
+    // reports alive (a fixed 100 ms lost that race under load, 2026-11-16).
+    await gone;
     expect(alive(child.pid!)).toBe(false);
     expect(existsSync(pidFile)).toBe(false);
   });

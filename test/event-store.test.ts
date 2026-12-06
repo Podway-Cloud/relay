@@ -89,6 +89,21 @@ describe("day-partitioned local event history", () => {
     expect(rows.find((row) => row.id.startsWith("legacy"))?.source).toBeUndefined();
   });
 
+  it("keeps the in-memory index bounded on reload and append (files keep full history)", () => {
+    const root = temp();
+    const at = (day: string, n: number) => event({ id: `${day}-${n}`, startedAt: `2026-08-0${day}T10:0${n}:00.000Z`, finishedAt: `2026-08-0${day}T10:0${n}:01.000Z` });
+    for (const day of ["1", "2", "3"]) {
+      writeFileSync(path.join(root, `2026-08-0${day}.jsonl`), [at(day, 1), at(day, 2)].map((e) => JSON.stringify(e)).join("\n") + "\n");
+    }
+    const store = new RelayEventStore({ root, legacyFile: path.join(root, "none"), maxIndex: 3, now: () => Date.parse("2026-08-05T12:00:00Z") }).init();
+    expect(store.query().map((e) => e.id)).toEqual(["3-2", "3-1", "2-2"]);
+    for (let n = 1; n <= 5; n++) store.append(at("5", n));
+    expect(store.query().map((e) => e.id)).toEqual(["5-5", "5-4", "5-3"]);
+    expect(readFileSync(path.join(root, "2026-08-05.jsonl"), "utf8").trim().split("\n")).toHaveLength(5);
+    // Export still covers the full retained history on disk, not just the in-memory window.
+    expect((JSON.parse(store.exportJson()) as RelayEventV2[]).map((e) => e.id)).toHaveLength(11);
+  });
+
   it("prunes expired partitions and enforces a hard byte ceiling", () => {
     const root = temp();
     writeFileSync(path.join(root, "2026-06-01.jsonl"), JSON.stringify(event({ startedAt: "2026-06-01T00:00:00Z", finishedAt: "2026-06-01T00:00:01Z" })) + "\n");

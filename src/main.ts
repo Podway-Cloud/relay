@@ -143,7 +143,8 @@ async function runDaemon(a: string[]): Promise<void> {
   });
   const cfgAtStart = load();
   const store = new RelayEventStore({ retentionDays: cfgAtStart.retentionDays ?? 30 }).init();
-  const runtime = new RelayRuntime({ version: "0.1.7" });
+  const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
+  const runtime = new RelayRuntime({ version });
   // Opt-in: keep the Mac from idle-sleeping the relay (a 24/7 host). Released on stop AND — via
   // caffeinate's `-w <pid>` — automatically if we crash, so it never gets stuck holding the Mac awake.
   const releaseKeepAwake =

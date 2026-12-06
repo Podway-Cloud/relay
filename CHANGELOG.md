@@ -3,6 +3,18 @@
 All notable changes to `relay` (the Podway relay CLI). This mirrors the package published to
 npm as [`@podway/relay`](https://www.npmjs.com/package/@podway/relay).
 
+## 0.2.7
+
+- **The relay no longer grows in memory until it hangs.** It kept every event in its history in
+  memory for the whole retention period (30 days by default). A busy relay on a small host (a NAS
+  with 512 MB) slowly ran into swap and stopped answering after a week or two. It now keeps only the
+  newest 10,000 events in memory; the full history stays on disk and `relay dashboard` export still
+  includes all of it.
+- **Starting is faster with a long history.** The relay reads only the newest days at startup
+  instead of all of them.
+- Paired relays that stay connected are no longer un-paired 30 days after pairing (gateway change,
+  shipped separately): each reconnect now renews the token.
+
 ## 0.2.6
 
 - **`relay status` shows what the relay did, as tables** — for a NAS or server where the web dashboard

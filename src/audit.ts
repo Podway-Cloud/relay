@@ -170,7 +170,13 @@ export interface EventQuery {
   limit?: number;
 }
 
-/** Bounded, day-partitioned, owner-local JSONL with an in-memory retained index. */
+/** Most events kept in memory. Every consumer reads at most 10k (dashboard, status), and an
+ *  unbounded index was the relay's memory leak: a busy relay logs ~15k events/day, so 30 days of
+ *  retention grew the heap by hundreds of MB until a small host (a 512 MB NAS) swapped the daemon
+ *  into a hang. The files on disk keep the full retained history. */
+export const DEFAULT_MAX_INDEX = 10_000;
+
+/** Bounded, day-partitioned, owner-local JSONL with a bounded in-memory index of the newest events. */
 export class RelayEventStore {
   private index: RelayEventV2[] = [];
   private lastPrunedDay = "";
@@ -182,6 +188,7 @@ export class RelayEventStore {
     legacyFile?: string;
     retentionDays?: 7 | 30 | 90;
     maxBytes?: number;
+    maxIndex?: number;
     now?: () => number;
   } = {}) {
     this.root = options.root ?? eventsDir();
@@ -190,6 +197,7 @@ export class RelayEventStore {
 
   private now(): number { return (this.options.now ?? Date.now)(); }
   private retentionDays(): number { return this.selectedRetentionDays; }
+  private maxIndex(): number { return Math.max(1, this.options.maxIndex ?? DEFAULT_MAX_INDEX); }
 
   setRetentionDays(days: 7 | 30 | 90): void { this.selectedRetentionDays = days; }
 
@@ -225,12 +233,19 @@ export class RelayEventStore {
   }
 
   reload(): void {
+    this.index = this.collect(this.maxIndex());
+  }
+
+  /** Retained events from disk, newest first, at most `limit`. Newest partition first, stopping
+   *  once full, so startup doesn't parse every retained day just to keep the newest rows. */
+  private collect(limit: number): RelayEventV2[] {
     const rows: RelayEventV2[] = [];
-    for (const file of this.eventFiles()) {
-      try { rows.push(...this.parseLines(readFileSync(file, "utf8"))); } catch { /* unreadable partition */ }
+    for (const file of this.eventFiles().reverse()) {
+      if (rows.length >= limit) break;
+      try { for (const row of this.parseLines(readFileSync(file, "utf8"))) rows.push(row); } catch { /* unreadable partition */ }
     }
     const legacy = this.options.legacyFile ?? auditFile();
-    try {
+    if (rows.length < limit) try {
       const fallback = new Date(statSync(legacy).mtimeMs).toISOString();
       readFileSync(legacy, "utf8").split("\n").forEach((line, index) => {
         if (!line) return;
@@ -241,9 +256,10 @@ export class RelayEventStore {
       });
     } catch { /* no legacy log */ }
     const cutoff = this.now() - this.retentionDays() * 86_400_000;
-    this.index = rows
+    return rows
       .filter((event) => Date.parse(event.finishedAt) >= cutoff)
-      .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+      .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt))
+      .slice(0, limit);
   }
 
   append(input: RelayEventV2): boolean {
@@ -256,6 +272,7 @@ export class RelayEventStore {
       appendFileSync(file, JSON.stringify(event) + "\n", { mode: 0o600 });
       chmodSync(file, 0o600);
       this.index.unshift(event);
+      if (this.index.length > this.maxIndex()) this.index.length = this.maxIndex();
       this.prune();
       return true;
     } catch {
@@ -277,7 +294,8 @@ export class RelayEventStore {
     return rows.slice(offset, offset + Math.min(10_000, Math.max(1, query.limit ?? 500)));
   }
 
-  exportJson(): string { return JSON.stringify(this.index, null, 2); }
+  /** Every retained event (read from disk: the in-memory index holds only the newest). */
+  exportJson(): string { return JSON.stringify(this.collect(Number.POSITIVE_INFINITY), null, 2); }
 
   clear(): void {
     for (const file of this.eventFiles()) rmSync(file, { force: true });
@@ -297,6 +315,8 @@ export class RelayEventStore {
     if (!force && this.lastPrunedDay === today) return;
     this.lastPrunedDay = today;
     const cutoffDay = new Date(this.now() - this.retentionDays() * 86_400_000).toISOString().slice(0, 10);
+    const cutoff = this.now() - this.retentionDays() * 86_400_000;
+    this.index = this.index.filter((event) => Date.parse(event.finishedAt) >= cutoff);
     for (const file of this.eventFiles()) {
       if (path.basename(file, ".jsonl") < cutoffDay) rmSync(file, { force: true });
     }

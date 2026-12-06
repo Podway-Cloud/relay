@@ -80,7 +80,7 @@ function previewData(now = Date.now()): DashboardData {
     { id: "ev-8", at: ago(3.4 * 60 * 60_000), podId: "docs-indexer-31bc", podName: "Docs Indexer", mode: "fetch", outcome: "ok", target: "https://developer.mozilla.org/en-US/docs/Web/API", host: "developer.mozilla.org", status: 200, ms: 724, session: false },
     { id: "ev-9", at: ago(4.1 * 60 * 60_000), podId: "research-otter-7f2a", podName: "Research Otter", mode: "fetch", outcome: "rate-limited", target: "https://www.reddit.com/r/MachineLearning", host: "reddit.com", status: 429, ms: 486, session: true, reason: "The site asked the relay to slow down" },
     { id: "ev-10", at: ago(5.7 * 60 * 60_000), podId: "market-scout-a912", podName: "Market Scout", mode: "tunnel", outcome: "ok", target: "www.g2.com:443", host: "g2.com", ms: 44_201, session: false, bytesUp: 219_405, bytesDown: 6_139_551 },
-    { id: "ev-11", at: ago(9.5 * 60 * 60_000), mode: "tunnel", outcome: "ok", target: "relay.podway.cloud:443", host: "relay.podway.cloud", ms: 312, session: false, bytesUp: 0, bytesDown: 0, reason: "Automatic relay health check" },
+    { id: "ev-11", at: ago(9.5 * 60 * 60_000), mode: "tunnel", outcome: "ok", target: "gw.podway.site:443", host: "gw.podway.site", ms: 312, session: false, bytesUp: 0, bytesDown: 0, reason: "Automatic relay health check" },
   ];
   return {
     preview: true,
