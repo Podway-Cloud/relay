@@ -236,16 +236,28 @@ export class RelayEventStore {
     this.index = this.collect(this.maxIndex());
   }
 
-  /** Retained events from disk, newest first, at most `limit`. Newest partition first, stopping
-   *  once full, so startup doesn't parse every retained day just to keep the newest rows. */
-  private collect(limit: number): RelayEventV2[] {
-    const rows: RelayEventV2[] = [];
+  /** True when the in-memory window is full, so older retained events exist only on disk. */
+  capped(): boolean { return this.index.length >= this.maxIndex(); }
+
+  /** Retained events from disk, one partition at a time, newest partition first and each sorted
+   *  newest first. Partitions are named by the UTC day of `startedAt`, so concatenating them is
+   *  globally newest-first; only one day is ever parsed into memory at once. `sinceMs` skips
+   *  partitions entirely older than it (the legacy log is tiny and always read). */
+  private *partitions(sinceMs = Number.NEGATIVE_INFINITY): Generator<RelayEventV2[]> {
+    const cutoff = this.now() - this.retentionDays() * 86_400_000;
+    const sinceDay = Number.isFinite(sinceMs) ? new Date(sinceMs).toISOString().slice(0, 10) : "";
+    const keep = (rows: RelayEventV2[]) => rows
+      .filter((event) => Date.parse(event.finishedAt) >= cutoff)
+      .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
     for (const file of this.eventFiles().reverse()) {
-      if (rows.length >= limit) break;
-      try { for (const row of this.parseLines(readFileSync(file, "utf8"))) rows.push(row); } catch { /* unreadable partition */ }
+      if (path.basename(file, ".jsonl") < sinceDay) break;
+      let rows: RelayEventV2[];
+      try { rows = this.parseLines(readFileSync(file, "utf8")); } catch { continue; /* unreadable partition */ }
+      yield keep(rows);
     }
     const legacy = this.options.legacyFile ?? auditFile();
-    if (rows.length < limit) try {
+    const rows: RelayEventV2[] = [];
+    try {
       const fallback = new Date(statSync(legacy).mtimeMs).toISOString();
       readFileSync(legacy, "utf8").split("\n").forEach((line, index) => {
         if (!line) return;
@@ -255,11 +267,25 @@ export class RelayEventStore {
         } catch { /* malformed legacy row */ }
       });
     } catch { /* no legacy log */ }
-    const cutoff = this.now() - this.retentionDays() * 86_400_000;
-    return rows
-      .filter((event) => Date.parse(event.finishedAt) >= cutoff)
-      .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt))
-      .slice(0, limit);
+    if (rows.length) yield keep(rows);
+  }
+
+  /** The newest `limit` retained events, stopping at the first partition that fills it. */
+  private collect(limit: number): RelayEventV2[] {
+    const rows: RelayEventV2[] = [];
+    for (const part of this.partitions()) {
+      for (const row of part) rows.push(row);
+      if (rows.length >= limit) break;
+    }
+    return rows.slice(0, limit);
+  }
+
+  /** Every retained event started at or after `sinceMs`, streamed from disk (not the bounded
+   *  in-memory window) so counts over a long window are exact without holding it all in memory. */
+  *scan(sinceMs: number): Generator<RelayEventV2> {
+    for (const part of this.partitions(sinceMs)) {
+      for (const event of part) if (Date.parse(event.startedAt) >= sinceMs) yield event;
+    }
   }
 
   append(input: RelayEventV2): boolean {
@@ -294,8 +320,20 @@ export class RelayEventStore {
     return rows.slice(offset, offset + Math.min(10_000, Math.max(1, query.limit ?? 500)));
   }
 
-  /** Every retained event (read from disk: the in-memory index holds only the newest). */
-  exportJson(): string { return JSON.stringify(this.collect(Number.POSITIVE_INFINITY), null, 2); }
+  /** Every retained event as a JSON array, newest first, in chunks of one day: streamed from disk
+   *  so exporting 50 MB of history never parses it all into memory at once (a 512 MB NAS). */
+  *exportChunks(): Generator<string> {
+    let first = true;
+    yield "[";
+    for (const part of this.partitions()) {
+      if (!part.length) continue;
+      yield (first ? "\n" : ",\n") + part.map((event) => JSON.stringify(event)).join(",\n");
+      first = false;
+    }
+    yield "\n]\n";
+  }
+
+  exportJson(): string { return [...this.exportChunks()].join(""); }
 
   clear(): void {
     for (const file of this.eventFiles()) rmSync(file, { force: true });

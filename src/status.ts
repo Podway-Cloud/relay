@@ -47,38 +47,47 @@ function podName(e: RelayEventV2): string | null {
   return e.source.podName || e.source.podId;
 }
 
-function group(events: RelayEventV2[], key: (e: RelayEventV2) => string | null): Row[] {
-  const by = new Map<string, Row>();
-  for (const e of events) {
-    const k = key(e);
-    if (!k) continue;
-    const t = Date.parse(e.startedAt);
-    const r = by.get(k) ?? { name: k, req: 0, ok: 0, last: 0 };
+class Groups {
+  private readonly by = new Map<string, Row>();
+  add(k: string, e: RelayEventV2, t: number): void {
+    const r = this.by.get(k) ?? { name: k, req: 0, ok: 0, last: 0 };
     r.req++;
     if (e.outcome === "ok") r.ok++;
     else if (!r.lastError || t > Date.parse(r.lastError.startedAt)) r.lastError = e;
     r.last = Math.max(r.last, t);
-    by.set(k, r);
+    this.by.set(k, r);
   }
-  return [...by.values()].sort((a, b) => b.req - a.req || b.last - a.last);
+  rows(): Row[] { return [...this.by.values()].sort((a, b) => b.req - a.req || b.last - a.last); }
 }
 
 const pct = (ok: number, n: number) => (n ? Math.round((ok / n) * 100) : 0);
 
-export function statusData(events: RelayEventV2[], head: StatusHead, window: StatusWindow, now = Date.now()): StatusData {
-  const inWindow = events.filter((e) => Date.parse(e.startedAt) >= now - WINDOWS[window]);
-  const counted = inWindow.filter((e) => podName(e) !== null);
-  const ok = counted.filter((e) => e.outcome === "ok").length;
+/** One pass over `events` (any iterable — `relay status` streams the window from disk, so a busy
+ *  relay's 7-day count is exact without holding 100k events in memory). */
+export function statusData(events: Iterable<RelayEventV2>, head: StatusHead, window: StatusWindow, now = Date.now()): StatusData {
+  const since = now - WINDOWS[window];
+  const pods = new Groups(), sites = new Groups();
+  let requests = 0, ok = 0, bytes = 0, tunnel = false;
+  for (const e of events) {
+    const t = Date.parse(e.startedAt);
+    const pod = podName(e);
+    if (t < since || pod === null) continue;
+    requests++;
+    if (e.outcome === "ok") ok++;
+    if (e.mode === "tunnel") { tunnel = true; bytes += (e.bytesUp ?? 0) + (e.bytesDown ?? 0); }
+    pods.add(pod, e, t);
+    sites.add(e.host, e, t);
+  }
   return {
     window,
     state: head.state,
     uptimeMs: head.state === "running" && head.startedAt ? Math.max(0, now - Date.parse(head.startedAt)) : null,
     link: head.state === "running" ? (head.link ?? "unknown") : null,
-    requests: counted.length,
-    okPct: counted.length ? pct(ok, counted.length) : null,
-    bytes: counted.some((e) => e.mode === "tunnel") ? counted.filter((e) => e.mode === "tunnel").reduce((s, e) => s + (e.bytesUp ?? 0) + (e.bytesDown ?? 0), 0) : null,
-    pods: group(counted, podName).map((r) => ({ name: r.name, requests: r.req, okPct: pct(r.ok, r.req), lastAt: new Date(r.last).toISOString() })),
-    sites: group(counted, (e) => e.host).map((r) => ({
+    requests,
+    okPct: requests ? pct(ok, requests) : null,
+    bytes: tunnel ? bytes : null,
+    pods: pods.rows().map((r) => ({ name: r.name, requests: r.req, okPct: pct(r.ok, r.req), lastAt: new Date(r.last).toISOString() })),
+    sites: sites.rows().map((r) => ({
       host: r.name, requests: r.req, okPct: pct(r.ok, r.req),
       lastError: r.lastError ? errorText(r.lastError) : null,
       lastErrorAt: r.lastError ? r.lastError.startedAt : null,

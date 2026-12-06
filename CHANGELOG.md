@@ -3,6 +3,22 @@
 All notable changes to `relay` (the Podway relay CLI). This mirrors the package published to
 npm as [`@podway/relay`](https://www.npmjs.com/package/@podway/relay).
 
+## 0.2.8
+
+- **The relay restarts itself.** `relay start` now runs a small supervisor that starts the relay again
+  whenever it stops on its own (waiting 1 s, then longer, up to a minute). The relay also stops itself
+  when it is stuck: no connection to Podway for 5 minutes, or more than 300 MB of memory. Change the
+  limits with `--link-timeout-min` and `--max-rss-mb` (or `RELAY_LINK_TIMEOUT_MIN` / `RELAY_MAX_RSS_MB`).
+  Works the same on a Mac, Linux and a NAS; no system service needed. `relay stop` stops both.
+- **`relay status` shows restarts:** how many, and why the last one happened.
+- **Your relay settings in Podway show its version and memory**, and say when it needs an update or
+  uses too much memory.
+- **Disconnect works.** When you disconnect the relay in Podway, it stops and `relay status` says to
+  pair again, instead of retrying forever.
+- **Exporting history no longer uses a lot of memory.** The export is written one day at a time.
+- **`relay status` counts are exact on a busy relay**, for every `--since` window. The dashboard says
+  when a time range has more events than it shows.
+
 ## 0.2.7
 
 - **The relay no longer grows in memory until it hangs.** It kept every event in its history in

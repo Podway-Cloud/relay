@@ -33,6 +33,10 @@ export const pidFile = () => path.join(dir(), "relay.pid");
 export const auditFile = () => path.join(dir(), "fetch-audit.jsonl");
 export const eventsDir = () => path.join(dir(), "events");
 export const dashboardRuntimeFile = () => path.join(dir(), "dashboard.json");
+/** The supervisor's state (pids, restarts, last exit reason) — what `relay status` reports. */
+export const supervisorFile = () => path.join(dir(), "supervisor.json");
+/** The daemon's one-line note on why it is exiting, read (and removed) by the supervisor. */
+export const exitNoteFile = () => path.join(dir(), "daemon-exit.txt");
 
 function defaults(value: Partial<RelayConfig> = {}): RelayConfig {
   return {

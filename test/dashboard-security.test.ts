@@ -77,10 +77,26 @@ describe("authenticated loopback dashboard actions", () => {
     expect(store.query()).toHaveLength(1);
     const exported = await fetch(`${dashboard.url}/export`);
     expect(exported.headers.get("content-disposition")).toContain("attachment");
-    expect(await exported.text()).toContain("https://example.com/path");
+    const body = await exported.text();
+    expect(body).toContain("https://example.com/path");
+    expect((JSON.parse(body) as RelayEventV2[]).map((e) => e.id)).toEqual(["one"]);
     expect((await post("clear-history", {})).status).toBe(200);
     expect(store.query()).toEqual([]);
     expect(load()).toMatchObject({ blockedDomains: ["kept.example"], reconnectToken: "pairing-stays" });
+  });
+
+  it("says when the shown history is only the newest window (older events are on disk)", async () => {
+    const store = new RelayEventStore({ root: path.join(home, "events"), legacyFile: path.join(home, "legacy"), maxIndex: 1 }).init();
+    const dashboard = await serveDashboard(0, { store, runtime: new RelayRuntime(), routeToken: "9".repeat(64) });
+    closes.push(dashboard.close);
+    const data = async () => (await fetch(`${dashboard.url}/data`)).json() as Promise<{ events: unknown[]; historyFrom: string | null }>;
+    store.append(event);
+    // Two events, room for one in memory: the window is full, so the dashboard says where it starts.
+    const newer = { ...event, id: "two", startedAt: new Date(Date.now() + 1000).toISOString() };
+    store.append(newer);
+    expect(await data()).toMatchObject({ events: [{ id: "two" }], historyFrom: newer.startedAt });
+    const html = await (await fetch(dashboard.url)).text();
+    expect(html).toContain('id="cappedNote"');
   });
 
   it("exposes no mutation routes in stopped read-only mode", async () => {

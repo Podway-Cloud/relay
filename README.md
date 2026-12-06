@@ -43,10 +43,10 @@ Once started, the relay runs in the background and handles both modes.
 
 | command | description |
 |---|---|
-| `relay start --code <code> --gateway <url> --accept` | start the relay in the background |
+| `relay start --code <code> --gateway <url> --accept` | start the relay in the background; it restarts itself if it crashes, loses the gateway for 5 min (`--link-timeout-min`), or grows past 300 MB (`--max-rss-mb`) |
 | `relay login <domain>` | allow signed-in fetches for one domain |
 | `relay dashboard` | open the local command center |
-| `relay status` | the relay at a glance, then requests per pod and per site (OK %, last error); `--since 1h\|24h\|7d`, `--all`, `--json` |
+| `relay status` | the relay at a glance, then requests per pod and per site (OK %, last error), restarts and why; `--since 1h\|24h\|7d`, `--all`, `--json` |
 | `relay stop` | stop it |
 | `relay reset` | remove saved sessions, logins, and pairing |
 
