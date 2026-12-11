@@ -1,4 +1,6 @@
-import type { FetchJob, FetchOutput, Fetcher } from "./relay-client.js";
+import { lookup } from "node:dns/promises";
+import { publicHostOf, type FetchJob, type FetchOutput, type Fetcher } from "./relay-client.js";
+import { isDisallowedTarget } from "./net-guard.js";
 
 /**
  * Fetch a page on the OWNER's machine, choosing the session per the login policy.
@@ -24,6 +26,68 @@ export interface BrowserOptions {
   headless?: boolean;
   /** Does this host use the owner's signed-in session? Read from config per fetch. */
   isSessionDomain: (host: string) => boolean;
+  /** Relay version, for the plain fallback's honest User-Agent. */
+  version?: string;
+}
+
+/** A browser that could not START (missing, or crashing on launch) — not a page that failed. */
+class BrowserLaunchError extends Error {}
+
+const NO_BROWSER_RETRY_MS = 10 * 60_000;
+const PLAIN_TIMEOUT_MS = 20_000;
+const PLAIN_MAX_BYTES = 10 * 1024 * 1024;
+const PLAIN_MAX_HOPS = 10;
+
+/** The SSRF guard for a plain-fetch hop: the same public-host rule the relay applies to
+ * every request, plus the resolved addresses (a public NAME pointing at the LAN). */
+async function assertPublic(url: string): Promise<void> {
+  const host = publicHostOf(url);
+  if (!host) throw new Error("redirected to a non-public address");
+  // ponytail: check-then-connect, so DNS rebinding between lookup and fetch is not covered.
+  const addrs = await lookup(new URL(url).hostname, { all: true });
+  if (addrs.some((a) => isDisallowedTarget(a.address))) throw new Error("refused: resolves to a non-public address");
+}
+
+async function readCapped(res: Response): Promise<string> {
+  const reader = res.body?.getReader();
+  if (!reader) return "";
+  const chunks: Uint8Array[] = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (n + value.length > PLAIN_MAX_BYTES) {
+      chunks.push(value.subarray(0, PLAIN_MAX_BYTES - n));
+      await reader.cancel().catch(() => undefined);
+      break;
+    }
+    chunks.push(value);
+    n += value.length;
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+/**
+ * The fallback for a host where no browser can start: a plain HTTP GET, honest UA, no
+ * cookies (never the owner's session), redirects followed by hand so EVERY hop passes the
+ * guard before it is requested. A JS-rendered page comes back as a shell; the pod's
+ * verifier judges it like any other rung.
+ */
+async function plainFetch(url: string, version: string): Promise<FetchOutput> {
+  const signal = AbortSignal.timeout(PLAIN_TIMEOUT_MS);
+  let current = url;
+  for (let hop = 0; hop <= PLAIN_MAX_HOPS; hop++) {
+    await assertPublic(current);
+    const res = await fetch(current, { redirect: "manual", signal, headers: { "user-agent": `podway-relay/${version}` } });
+    const location = res.headers.get("location");
+    if (res.status >= 300 && res.status < 400 && location) {
+      await res.body?.cancel().catch(() => undefined);
+      current = new URL(location, current).href;
+      continue;
+    }
+    return { status: res.status, body: await readCapped(res), finalUrl: current, session: false, via: "plain" };
+  }
+  throw new Error("too many redirects");
 }
 
 interface Page {
@@ -47,6 +111,9 @@ export class BrowserFetcher {
   private browser: { newContext(o?: Record<string, unknown>): Promise<Context> } | null = null;
   private session: Context | null = null; // persistent profile (login domains)
   private served = 0;
+  /** Until when we skip the browser after a launch failure (a crashing Chromium would
+   * otherwise be relaunched — and crash — on every fetch). */
+  private noBrowserUntil = 0;
 
   constructor(private readonly opts: BrowserOptions) {}
 
@@ -69,8 +136,8 @@ export class BrowserFetcher {
       try {
         return await fn(base); // bundled chromium
       } catch (e) {
-        throw new Error(
-          `no browser found. Install one for the relay: npx playwright install chromium  (${String(e).slice(0, 80)})`,
+        throw new BrowserLaunchError(
+          `no browser found. Install one for the relay: npx playwright install chromium  (${String(e).slice(0, 400)})`,
         );
       }
     }
@@ -105,6 +172,8 @@ export class BrowserFetcher {
    * wedged one.
    */
   readonly fetch: Fetcher = async (job: FetchJob): Promise<FetchOutput> => {
+    const version = this.opts.version ?? "0";
+    if (Date.now() < this.noBrowserUntil) return plainFetch(job.url, version);
     const host = hostOf(job.url);
     const useSession = this.opts.isSessionDomain(host);
     const deadlineMs = this.opts.fetchDeadlineMs ?? 25_000;
@@ -116,7 +185,11 @@ export class BrowserFetcher {
       return await Promise.race([this.doFetch(job, useSession), deadline]);
     } catch (e) {
       await this.resetBrowser(useSession); // a hung/errored browser must not poison the next fetch
-      throw e;
+      if (!(e instanceof BrowserLaunchError)) throw e;
+      // No browser can start here (none installed, or Chromium crashes — a NAS). Serve
+      // what a plain fetch can, and don't retry the browser for a while.
+      this.noBrowserUntil = Date.now() + NO_BROWSER_RETRY_MS;
+      return plainFetch(job.url, version);
     } finally {
       if (timer) clearTimeout(timer);
     }

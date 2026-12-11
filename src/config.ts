@@ -37,6 +37,10 @@ export const dashboardRuntimeFile = () => path.join(dir(), "dashboard.json");
 export const supervisorFile = () => path.join(dir(), "supervisor.json");
 /** The daemon's one-line note on why it is exiting, read (and removed) by the supervisor. */
 export const exitNoteFile = () => path.join(dir(), "daemon-exit.txt");
+/** What `relay install-service` installed (kind, file, whether it turned linger on) — uninstall reads it. */
+export const serviceFile = () => path.join(dir(), "service.json");
+/** Output of the relay when a service manager / cron starts it. */
+export const serviceLogFile = () => path.join(dir(), "service.log");
 
 function defaults(value: Partial<RelayConfig> = {}): RelayConfig {
   return {

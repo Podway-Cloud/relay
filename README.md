@@ -48,6 +48,7 @@ Once started, the relay runs in the background and handles both modes.
 | `relay dashboard` | open the local command center |
 | `relay status` | the relay at a glance, then requests per pod and per site (OK %, last error), restarts and why; `--since 1h\|24h\|7d`, `--all`, `--json` |
 | `relay stop` | stop it |
+| `relay install-service` | start it at boot: a systemd user service, a macOS LaunchAgent, or a crontab entry (Synology); `relay uninstall-service` removes it |
 | `relay reset` | remove saved sessions, logins, and pairing |
 
 ## Trust

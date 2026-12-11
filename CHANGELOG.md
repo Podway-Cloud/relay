@@ -3,6 +3,23 @@
 All notable changes to `relay` (the Podway relay CLI). This mirrors the package published to
 npm as [`@podway/relay`](https://www.npmjs.com/package/@podway/relay).
 
+## 0.2.9
+
+- **The relay fetches pages even where no browser can start.** On a host where Chromium is missing or
+  crashes on launch (a Synology NAS: "browser has been closed"), the relay now falls back to a plain
+  HTTP fetch, with the User-Agent `podway-relay/<version>`, no cookies, a 20 s timeout and a 10 MB
+  cap. Pages that need JavaScript come back as an empty shell, which the pod rejects as such. The
+  relay retries the browser after 10 minutes, not on every fetch. Private addresses stay blocked:
+  every redirect is checked before it is followed, and so is the address a site name resolves to.
+- **`relay install-service` starts the relay at boot, in one command.** It installs a systemd user
+  service (and turns on linger, or prints the `sudo` line), a macOS LaunchAgent, or, on Synology DSM and
+  hosts without a systemd user session, a crontab entry at boot and every 5 minutes. No sudo. It refuses
+  to run from the `npx` cache. `relay uninstall-service` removes exactly what it added, and `relay
+  status` shows whether the service is installed and running.
+- **`relay start` exits 0 when a relay already runs**, instead of failing, so a boot task or cron can
+  run it any time.
+- **The browser's launch error is shown in full** (up to 400 characters) instead of cut at 80.
+
 ## 0.2.8
 
 - **The relay restarts itself.** `relay start` now runs a small supervisor that starts the relay again

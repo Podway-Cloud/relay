@@ -45,6 +45,8 @@ export interface FetchOutput {
   /** Whether the fetch used the owner's signed-in session (a login domain) or a clean
    * context. Recorded in the audit so the owner can see it. */
   session?: boolean;
+  /** "plain": no browser could start, so this was a plain HTTP fetch (no JS, no session). */
+  via?: "plain";
 }
 
 export type Fetcher = (job: FetchJob) => Promise<FetchOutput>;

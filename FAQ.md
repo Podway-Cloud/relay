@@ -50,23 +50,29 @@ npm config set prefix ~/.npm-global
 echo 'export PATH=$HOME/.npm-global/bin:$PATH' >> ~/.profile && . ~/.profile
 ```
 
-Then use whichever startup mechanism your host provides:
+Pair it once (`relay start --code <code> --accept`), then:
 
-- **Synology DSM**: Go to Control Panel → Task Scheduler → Create →
-  Triggered Task → User-defined script, then choose **Boot-up**. Run:
+```bash
+relay install-service
+```
 
-  ```bash
-  export PATH=$HOME/.npm-global/bin:/path/to/node/bin:$PATH   # where relay and node live
-  relay start --gateway <url> --accept
-  ```
+It uses what your host has, with no sudo:
 
-- **A systemd host**: If you have root, create a service that runs the same
-  command at boot.
-- **A host with a user crontab**: Run `crontab -e` and add the same command as
-  an `@reboot` entry. Not every NAS includes a user crontab.
+- **Linux with systemd**: a user service (`~/.config/systemd/user/podway-relay.service`), and
+  `loginctl enable-linger` so it starts at boot before you log in. If linger needs root, it prints the
+  one `sudo` line to run. As root it installs a system service instead. Logs: `journalctl --user -u podway-relay`.
+- **macOS**: a LaunchAgent (`~/Library/LaunchAgents/cloud.podway.relay.plist`), logging to
+  `~/.podway/relay/service.log`.
+- **Synology DSM, or no systemd user session**: two lines in your crontab, one at boot and one every
+  5 minutes that starts the relay if it is not running. If the host has no `crontab`, it prints the
+  command to put in Control Panel → Task Scheduler → Create → Triggered Task → User-defined script →
+  Boot-up.
 
-The scheduler only needs to run the command once. `start` moves the relay into
-the background and exits.
+`relay status` shows whether the service is installed and running. `relay uninstall-service` removes
+exactly what `install-service` added. While the service is installed, `relay stop` only stops the relay
+until the service starts it again; use `relay uninstall-service` to stop it for good.
+
+`relay start` is safe to run when a relay already runs: it says so and exits.
 
 It is safe to run `relay stop` first, "just in case": it returns within a few seconds even on a
 slow NAS (it waits up to 5 s for the old relay to exit, then force-stops it).
