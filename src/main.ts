@@ -182,7 +182,7 @@ async function runSupervisor(a: string[]): Promise<void> {
 }
 
 async function runDaemon(a: string[]): Promise<void> {
-  const [{ default: WebSocket }, { RelayClient }, { RelayTunnel }, { keepAwake }, { BrowserFetcher }, { RelayEventStore }, { serveDashboard }, { RelayRuntime }, { attachHeartbeat }] = await Promise.all([
+  const [{ default: WebSocket }, { RelayClient }, { RelayTunnel, TUNNEL_BIN_CAP, decodeTunnelData }, { keepAwake }, { BrowserFetcher }, { RelayEventStore }, { serveDashboard }, { RelayRuntime }, { attachHeartbeat }] = await Promise.all([
     import("ws"), import("./relay-client.js"), import("./relay-tunnel.js"), import("./keep-awake.js"), import("./browser-fetcher.js"),
     import("./audit.js"), import("./dashboard.js"), import("./runtime.js"), import("./heartbeat.js"),
   ]);
@@ -267,7 +267,14 @@ async function runDaemon(a: string[]): Promise<void> {
     // A token reconnects; the code is only for the very first pairing.
     const auth = token ? `token=${encodeURIComponent(token)}` : `code=${encodeURIComponent(code)}`;
     const ws = new WebSocket(`${base}/relay?${auth}`);
-    const sink = { send: (j: string) => { try { ws.send(j); } catch { /* closing */ } } };
+    // Binary tunnel frames once THIS gateway said (relay-hello caps) it reads them; JSON before that
+    // and against an older gateway.
+    let gwBinary = false;
+    const sink = {
+      send: (j: string) => { try { ws.send(j); } catch { /* closing */ } },
+      binary: () => gwBinary,
+      sendBinary: (f: Buffer) => { try { ws.send(f, { binary: true }); } catch { /* closing */ } },
+    };
     const deny = (source: RelaySource | undefined, host: string): string | undefined => {
       const cfg = load();
       if (source && "podId" in source && isPodPaused(cfg, source.podId)) return `pod ${source.podId} is paused by the relay owner`;
@@ -287,7 +294,7 @@ async function runDaemon(a: string[]): Promise<void> {
     ws.on("open", () => {
       backoff = 1000;
       runtime.setGateway("connected");
-      sink.send(JSON.stringify({ type: "relay-online", loginDomains: load().loginDomains }));
+      sink.send(JSON.stringify({ type: "relay-online", loginDomains: load().loginDomains, caps: [TUNNEL_BIN_CAP] }));
       // Health for the owner's and admin's dashboards: on connect, then every minute.
       reportHealth(sink.send);
       const healthTimer = setInterval(() => reportHealth(sink.send), 60_000);
@@ -298,12 +305,18 @@ async function runDaemon(a: string[]): Promise<void> {
       // (10s ping + 5s pong). Self-clears on close.
       attachHeartbeat(ws);
     });
-    ws.on("message", (d) => {
+    ws.on("message", (d, isBinary) => {
+      if (isBinary) {
+        const f = decodeTunnelData(Array.isArray(d) ? Buffer.concat(d) : Buffer.from(d as Buffer));
+        if (f) tunnel.handleData(f.id, f.chunk);
+        return;
+      }
       const raw = String(d);
       // The gateway hands us a durable reconnect token at pairing — persist it so every
       // future reconnect uses it, not the now-spent code.
       try {
-        const m = JSON.parse(raw) as { type?: string; token?: string };
+        const m = JSON.parse(raw) as { type?: string; token?: string; caps?: unknown };
+        if (m.type === "relay-hello") gwBinary = Array.isArray(m.caps) && m.caps.includes(TUNNEL_BIN_CAP);
         if (m.type === "relay-hello" && typeof m.token === "string" && m.token && m.token !== token) {
           token = m.token;
           const cfg = load();

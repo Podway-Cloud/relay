@@ -3,6 +3,13 @@
 All notable changes to `relay` (the Podway relay CLI). This mirrors the package published to
 npm as [`@podway/relay`](https://www.npmjs.com/package/@podway/relay).
 
+## 0.2.10
+
+- **The tunnel sends a quarter fewer bytes.** Data your pods send and receive through the relay's
+  tunnel now travels as raw binary instead of base64 text, so the same page costs about 25% less on
+  your connection and on Podway's. The relay switches only when Podway says it understands the new
+  format, so it keeps working with an older Podway, and an older relay keeps working with the new one.
+
 ## 0.2.9
 
 - **The relay fetches pages even where no browser can start.** On a host where Chromium is missing or

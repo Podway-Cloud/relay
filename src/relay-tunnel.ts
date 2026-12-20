@@ -20,6 +20,26 @@ import type { RelayRuntime } from "./runtime.js";
 
 export interface TunnelSink {
   send(json: string): void;
+  /** True once the gateway announced TUNNEL_BIN_CAP; tunnel bytes then go as binary frames. */
+  binary?(): boolean;
+  sendBinary?(frame: Buffer): void;
+}
+
+/**
+ * Binary tunnel-data frame: `[0x01][id length][id][payload]` — no base64, so a stream costs its
+ * real size on the wire instead of +33%. Negotiated: the relay announces `caps: ["bin1"]` in
+ * relay-online, the gateway in relay-hello; each side sends binary only after the other announced
+ * it, and both keep reading JSON tunnel-data. Identical copy in packages/gateway relay-tunnel-router.
+ */
+export const TUNNEL_BIN_CAP = "bin1";
+export function encodeTunnelData(id: string, chunk: Buffer): Buffer {
+  const idb = Buffer.from(id, "utf8");
+  if (idb.length > 255) throw new Error("tunnel id too long");
+  return Buffer.concat([Buffer.from([1, idb.length]), idb, chunk]);
+}
+export function decodeTunnelData(frame: Buffer): { id: string; chunk: Buffer } | null {
+  if (frame.length < 2 || frame[0] !== 1 || frame.length < 2 + frame[1]!) return null;
+  return { id: frame.subarray(2, 2 + frame[1]!).toString("utf8"), chunk: frame.subarray(2 + frame[1]!) };
 }
 
 /** The minimum of a net.Socket this module uses — so tests can supply a fake. */
@@ -72,22 +92,24 @@ export class RelayTunnel {
       case "tunnel-open":
         this.open(id, String(msg.host ?? ""), Number(msg.port ?? 0), msg.source);
         return true;
-      case "tunnel-data": {
-        const st = this.streams.get(id);
-        if (st && msg.b64) {
-          const chunk = Buffer.from(msg.b64, "base64");
-          st.up += chunk.length;
-          this.opts.runtime?.addBytes(id, "up", chunk.length);
-          st.sock.write(chunk);
-        }
+      case "tunnel-data":
+        if (msg.b64) this.handleData(id, Buffer.from(msg.b64, "base64"));
         return true;
-      }
       case "tunnel-close":
         this.dropStream(id, true);
         return true;
       default:
         return true;
     }
+  }
+
+  /** Bytes from the pod for one stream (a JSON tunnel-data, or a binary frame). */
+  handleData(id: string, chunk: Buffer): void {
+    const st = this.streams.get(id);
+    if (!st || chunk.length === 0) return;
+    st.up += chunk.length;
+    this.opts.runtime?.addBytes(id, "up", chunk.length);
+    st.sock.write(chunk);
   }
 
   private now(): number { return (this.opts.now ?? Date.now)(); }
@@ -159,7 +181,8 @@ export class RelayTunnel {
       const st = this.streams.get(id);
       if (st) st.down += chunk.length;
       this.opts.runtime?.addBytes(id, "down", chunk.length);
-      this.sink.send(JSON.stringify({ type: "tunnel-data", id, b64: chunk.toString("base64") }));
+      if (this.sink.binary?.() && this.sink.sendBinary) this.sink.sendBinary(encodeTunnelData(id, chunk));
+      else this.sink.send(JSON.stringify({ type: "tunnel-data", id, b64: chunk.toString("base64") }));
     });
     sock.on("close", () => this.dropStream(id, false));
     sock.on("error", () => this.dropStream(id, false, "network-error", "remote connection error"));

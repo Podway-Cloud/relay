@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { RelayTunnel, type DialedSocket, type Dialer } from "../src/relay-tunnel.js";
+import { RelayTunnel, encodeTunnelData, decodeTunnelData, type DialedSocket, type Dialer } from "../src/relay-tunnel.js";
 
 /** A fake dialed socket that records writes and can push bytes / events back. */
 function fakeSocket(remoteAddress = "93.184.216.34") {
@@ -132,5 +132,26 @@ describe("RelayTunnel (owner side)", () => {
   it("ignores non-tunnel frames", () => {
     const h = harness();
     expect(h.t.handle({ type: "fetch-result", id: "x" })).toBe(false);
+  });
+
+  it("sends tunnel bytes as binary frames once the gateway announced bin1, and reads binary frames", async () => {
+    let gwBinary = false;
+    const json: Record<string, unknown>[] = [];
+    const bin: Buffer[] = [];
+    const f = fakeSocket();
+    const dial: Dialer = (_h, _p, onConnect) => (queueMicrotask(() => onConnect(f.sock)), f.sock);
+    const t = new RelayTunnel(
+      { send: (j) => json.push(JSON.parse(j)), binary: () => gwBinary, sendBinary: (b) => bin.push(b) },
+      { dial },
+    );
+    t.handle({ type: "tunnel-open", id: "tn-1", host: "example.com", port: 443 });
+    await tick();
+    f.emit("data", Buffer.from("old")); // before the gateway's hello: JSON (an older gateway)
+    expect(json.find((m) => m.type === "tunnel-data")).toMatchObject({ b64: Buffer.from("old").toString("base64") });
+    gwBinary = true;
+    f.emit("data", Buffer.from("new"));
+    expect(decodeTunnelData(bin[0]!)).toEqual({ id: "tn-1", chunk: Buffer.from("new") });
+    t.handleData("tn-1", decodeTunnelData(encodeTunnelData("tn-1", Buffer.from("GET /")))!.chunk);
+    expect(f.written()).toBe("GET /");
   });
 });
