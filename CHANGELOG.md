@@ -3,6 +3,14 @@
 All notable changes to `relay` (the Podway relay CLI). This mirrors the package published to
 npm as [`@podway/relay`](https://www.npmjs.com/package/@podway/relay).
 
+## 0.2.11
+
+- **Tunnel traffic takes the short way.** When Podway says a pod's server has its own entry point, the
+  relay also connects there, and that pod's tunnel traffic goes straight between your machine and the
+  pod's server instead of through Podway's central gateway. It uses the same sign-in token as the main
+  connection. If that entry point can't be reached or refuses the token, nothing changes: the traffic
+  keeps going the old way.
+
 ## 0.2.10
 
 - **The tunnel sends a quarter fewer bytes.** Data your pods send and receive through the relay's

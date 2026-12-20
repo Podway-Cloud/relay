@@ -262,6 +262,19 @@ async function runDaemon(a: string[]): Promise<void> {
   // which is spent the instant the first pairing succeeds.
   let token = load().reconnectToken;
 
+  const denyFor = (source: RelaySource | undefined, host: string): string | undefined => {
+    const cfg = load();
+    if (source && "podId" in source && isPodPaused(cfg, source.podId)) return `pod ${source.podId} is paused by the relay owner`;
+    if (isDomainBlocked(cfg, host)) return `${host} is blocked by the relay owner`;
+    return undefined;
+  };
+  // Links to Podway's box edges for tunnel bytes (listed in relay-hello `edges`); see edge-links.ts.
+  const { EdgeLinks } = await import("./edge-links.js");
+  const edgeLinks = new EdgeLinks({
+    connect: (url) => new WebSocket(url) as unknown as import("./edge-links.js").EdgeSocket,
+    tunnel: (sink) => new RelayTunnel(sink, { audit: (event) => { store.append(event); }, runtime, deny: denyFor }),
+    heartbeat: (ws) => attachHeartbeat(ws as unknown as Parameters<typeof attachHeartbeat>[0]),
+  });
   const connect = () => {
     const base = gateway.replace(/\/$/, "");
     // A token reconnects; the code is only for the very first pairing.
@@ -275,12 +288,7 @@ async function runDaemon(a: string[]): Promise<void> {
       binary: () => gwBinary,
       sendBinary: (f: Buffer) => { try { ws.send(f, { binary: true }); } catch { /* closing */ } },
     };
-    const deny = (source: RelaySource | undefined, host: string): string | undefined => {
-      const cfg = load();
-      if (source && "podId" in source && isPodPaused(cfg, source.podId)) return `pod ${source.podId} is paused by the relay owner`;
-      if (isDomainBlocked(cfg, host)) return `${host} is blocked by the relay owner`;
-      return undefined;
-    };
+    const deny = denyFor;
     const client = new RelayClient(sink, browser.fetch, { audit: (event) => store.append(event), runtime, deny });
     // The SAME relay also serves the egress tunnel: the pod's apps connect through here
     // and egress from this machine. One `relay start`, both consumers.
@@ -315,13 +323,16 @@ async function runDaemon(a: string[]): Promise<void> {
       // The gateway hands us a durable reconnect token at pairing — persist it so every
       // future reconnect uses it, not the now-spent code.
       try {
-        const m = JSON.parse(raw) as { type?: string; token?: string; caps?: unknown };
+        const m = JSON.parse(raw) as { type?: string; token?: string; caps?: unknown; edges?: unknown };
         if (m.type === "relay-hello") gwBinary = Array.isArray(m.caps) && m.caps.includes(TUNNEL_BIN_CAP);
         if (m.type === "relay-hello" && typeof m.token === "string" && m.token && m.token !== token) {
           token = m.token;
           const cfg = load();
           cfg.reconnectToken = token;
           save(cfg);
+        }
+        if (m.type === "relay-hello" && token) {
+          edgeLinks.set(Array.isArray(m.edges) ? m.edges.filter((u): u is string => typeof u === "string") : [], token);
         }
         // Tunnel frames are handled here, not by the fetch client.
         if (m.type?.startsWith("tunnel-")) {
@@ -336,6 +347,7 @@ async function runDaemon(a: string[]): Promise<void> {
       // The link is gone — no stream can be served, so close them all rather than
       // leaving the pod's apps hanging.
       tunnel.closeAll();
+      edgeLinks.closeAll();
       if (stopping) return;
       runtime.setGateway(c === 4401 ? "unavailable" : "reconnecting");
       // 4401 = the credential was rejected. If we were using a token that expired/was
